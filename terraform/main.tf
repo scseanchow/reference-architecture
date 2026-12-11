@@ -67,6 +67,13 @@ module "object_storage" {
   bucket_policy_statements = var.object_storage_bucket_policy_statements
 }
 
+# Workload Identity Federation OIDC configurations (optional; set workload_federation_oidc_configs to create)
+module "workload_federation" {
+  source = "./modules/workload_federation"
+
+  oidc_configs = var.workload_federation_oidc_configs
+}
+
 # NodePools (optional; phase 2 - requires kubeconfig). Use nodepools map for multiple NodePools.
 module "nodepool" {
   for_each = local.nodepools_to_create

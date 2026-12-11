@@ -48,6 +48,11 @@ output "object_storage_bucket_policy_json" {
   description = "Applied bucket policy JSON (null if not created)"
 }
 
+output "workload_federation_oidc_configs" {
+  value       = module.workload_federation.oidc_configs
+  description = "Map of created Workload Identity Federation OIDC configurations: name -> { id, issuer_url, audience, role_prefix } (empty if none created)"
+}
+
 output "nodepools" {
   value       = { for k, m in module.nodepool : k => m.nodepool_name }
   description = "Map of created NodePool names: key -> nodepool_name (empty if create_nodepool is false)"

@@ -215,6 +215,37 @@ variable "object_storage_bucket_policy_statements" {
   default     = null
 }
 
+# --- Workload Identity Federation (OIDC) ---
+variable "workload_federation_oidc_configs" {
+  type = map(object({
+    issuer_url  = string
+    audience    = optional(string, "https://coreweave.com/iam")
+    description = optional(string)
+    active      = optional(bool)
+  }))
+  description = <<-EOT
+    OIDC trust configurations for Workload Identity Federation. Map key = configuration name
+    (letters, numbers, hyphens and underscores only). Each entry registers an external OIDC
+    issuer (for example GitHub Actions, Okta, or a non-CKS Kubernetes cluster) so its tokens
+    can be exchanged for temporary AI Object Storage credentials. audience defaults to
+    https://coreweave.com/iam and must match the aud claim in your workload's tokens.
+    CKS clusters with OIDC Workload Identity enabled already have a configuration for their
+    service account issuer, so don't add one here for this cluster.
+    Leave empty ({}) to skip.
+  EOT
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.workload_federation_oidc_configs) : can(regex("^[A-Za-z0-9_-]+$", k))])
+    error_message = "workload_federation_oidc_configs keys must contain only letters, numbers, hyphens and underscores."
+  }
+
+  validation {
+    condition     = alltrue([for c in values(var.workload_federation_oidc_configs) : can(regex("^https://", c.issuer_url))])
+    error_message = "workload_federation_oidc_configs issuer_url must use https://."
+  }
+}
+
 # --- CKS NodePool (kubernetes_manifest) ---
 variable "create_nodepool" {
   type        = bool

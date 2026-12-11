@@ -11,6 +11,7 @@ Deploy CoreWeave infrastructure with Terraform: a **VPC**, **CKS (Kubernetes) cl
 | **Object Storage org access policy** | No | Organization-wide access policy for AI Object Storage. At least one must exist before creating buckets. |
 | **Object Storage bucket** | No | CoreWeave AI Object Storage (S3-compatible) bucket. |
 | **Object Storage bucket policy** | No | Per-bucket S3-compatible access policy for fine-grained control. |
+| **Workload Federation OIDC config(s)** | No | One or more OIDC trust configurations that let workloads exchange tokens from an external identity provider for temporary Object Storage credentials. |
 | **NodePool(s)** | No | One or more CKS node pools (via Kubernetes manifest). Created in **phase 2** after the cluster exists and you have kubeconfig. |
 | **DFS PVC(s)** | No | One or more Distributed File Storage PVCs (`shared-vast`, ReadWriteMany) in the cluster. Created in **phase 2** with NodePool. |
 
@@ -21,7 +22,7 @@ Deploy CoreWeave infrastructure with Terraform: a **VPC**, **CKS (Kubernetes) cl
 - [CoreWeave](https://console.coreweave.com/) account
 - **CoreWeave API token** - [Create in Console -> Tokens](https://console.coreweave.com/tokens)
 - (Optional) For **Object Storage**: set up an org access policy (via Terraform or Console) before creating buckets.
-- (Optional) For **OIDC Workload Identity Federation**: create a WIF configuration in [Console -> Organization -> IAM -> Workload Federation](https://console.coreweave.com/organization/iam/workload-federation#oidc).
+- (Optional) For **OIDC Workload Identity Federation**: your identity provider's issuer URL and the `aud` value its tokens carry. The API token needs the IAM Admin role to create WIF configurations.
 - (Optional) For **NodePool and DFS** (phase 2): **kubeconfig** for your CKS cluster.
 
 ## Quick start
@@ -164,7 +165,7 @@ object_storage_org_access_policies = {
       {
         name       = "allow-oidc-key-creation"
         effect     = "Allow"
-        actions    = ["cwobject:CreateAccessKeyFromOIDC"]
+        actions    = ["cwobject:CreateAccessKeyOIDC"]
         resources  = ["*"]
         principals = ["role/https://idp.example.com:svc-data-ingest"]
       },
@@ -205,8 +206,7 @@ object_storage_bucket_policy_statements = [
 For production use cases, OIDC Workload Identity Federation eliminates static API keys by exchanging short-lived JWT tokens from your identity provider for temporary Object Storage credentials.
 
 > **What Terraform manages vs. what's manual:**
-> - **Terraform manages:** Organization and bucket access policies that authorize OIDC-derived roles (steps 2-3 below)
-> - **Manual (Console):** The WIF configuration that tells CoreWeave how to validate your IdP's tokens (step 1 below). This repo configures it in Console; the CoreWeave provider (>= 0.29.0) also offers a [`coreweave_workload_federation_oidc_config`](https://registry.terraform.io/providers/coreweave/coreweave/latest/docs/resources/workload_federation_oidc_config) resource if you prefer to manage it in Terraform.
+> - **Terraform manages:** The WIF configuration that tells CoreWeave how to validate your IdP's tokens (step 1 below), and the organization and bucket access policies that authorize OIDC-derived roles (step 2 below)
 > - **Manual (workload):** Client-side environment variables that tell the AWS SDK where to exchange tokens (step 3 below)
 >
 > You will need your IdP's issuer URL and the subject identifier for your workloads before writing the Terraform policy.
@@ -222,15 +222,35 @@ The derived role identity is: `role/<ISSUER_URL>:<SUBJECT>`
 
 ### Setup
 
-#### Step 1: Create WIF configuration in Console
+#### Step 1: Create the WIF configuration via Terraform
 
-Navigate to [Console -> Organization -> IAM -> Workload Federation](https://console.coreweave.com/organization/iam/workload-federation#oidc) and create an OIDC configuration with:
-- **Issuer URL**: Your IdP's URL (e.g. `https://your-domain.okta.com`)
-- **Client ID (Audience)**: The value tokens must contain in their `aud` claim
+Set `workload_federation_oidc_configs` to register each identity provider. The map key is the configuration name (letters, numbers, hyphens and underscores only):
+
+```hcl
+workload_federation_oidc_configs = {
+  "github-actions" = {
+    issuer_url  = "https://token.actions.githubusercontent.com"
+    description = "GitHub Actions workflows"
+  }
+  "okta" = {
+    issuer_url = "https://your-domain.okta.com"
+    audience   = "api://coreweave"
+  }
+}
+```
+
+- **issuer_url**: Your IdP's issuer URL. Must use `https://`.
+- **audience**: The value your tokens carry in their `aud` claim. Defaults to `https://coreweave.com/iam`, the value CoreWeave integrations use. Register only audiences meant for CoreWeave; don't reuse another provider's audience (such as `sts.amazonaws.com`).
+- **description** (optional): Free-text description.
+- **active** (optional): Set to `false` to stop accepting tokens from this issuer without deleting the configuration. Once applied, the value is kept if you remove the attribute, so set `active = true` explicitly to reactivate.
+
+Each configuration pairs one issuer with one audience. After `terraform apply`, the `workload_federation_oidc_configs` output lists each configuration's ID and `role_prefix`; append a token's `sub` claim to `role_prefix` to get the principal for step 2.
+
+A configuration created earlier in Console can be brought under Terraform with `terraform import 'module.workload_federation.coreweave_workload_federation_oidc_config.main["<name>"]' <config-id>`.
 
 #### Step 2: Create org access policy via Terraform
 
-Grant `cwobject:CreateAccessKeyFromOIDC` to your OIDC-derived role, plus any S3 permissions. This can be its own policy or combined with others:
+Grant `cwobject:CreateAccessKeyOIDC` to your OIDC-derived role, plus any S3 permissions. This can be its own policy or combined with others:
 
 ```hcl
 object_storage_org_access_policies = {
@@ -239,7 +259,7 @@ object_storage_org_access_policies = {
       {
         name       = "allow-oidc-key-creation"
         effect     = "Allow"
-        actions    = ["cwobject:CreateAccessKeyFromOIDC"]
+        actions    = ["cwobject:CreateAccessKeyOIDC"]
         resources  = ["*"]
         principals = ["role/https://idp.example.com:svc-data-ingest"]
       },
@@ -273,12 +293,12 @@ aws s3 ls
 
 ### Using CKS service account tokens
 
-CKS clusters expose an OIDC issuer URL for Kubernetes service account tokens (output as `cks_service_account_oidc_issuer_url`). You can use this as the issuer when creating the WIF configuration in Console, allowing CKS workloads to access Object Storage without any static credentials:
+CKS clusters expose an OIDC issuer URL for Kubernetes service account tokens (output as `cks_service_account_oidc_issuer_url`). When a CKS cluster has OIDC Workload Identity enabled, CoreWeave registers a WIF configuration for that issuer automatically, with the audience `https://coreweave.com/iam`. Don't add the cluster's issuer to `workload_federation_oidc_configs`; that's for identity providers outside this cluster.
 
 1. Create the CKS cluster and note the `cks_service_account_oidc_issuer_url` output
-2. Create a WIF configuration in Console using that URL as the issuer
-3. The role becomes: `role/<cks_service_account_oidc_issuer_url>:system:serviceaccount:<namespace>:<sa-name>`
-4. Grant that role access in your org access policy
+2. The role becomes: `role/<cks_service_account_oidc_issuer_url>:system:serviceaccount:<namespace>:<sa-name>`
+3. Grant that role access in your org access policy
+4. Mount a projected service account token with `audience: https://coreweave.com/iam`, or install the [Pod Identity Webhook](https://docs.coreweave.com/products/cks/clusters/coreweave-charts/pod-identity-webhook) to inject it
 
 This is the recommended approach for CKS workloads accessing Object Storage.
 
@@ -292,11 +312,12 @@ This is the recommended approach for CKS workloads accessing Object Storage.
 | 4 | (Optional) Set object_storage_org_access_policies for org-wide access control (easy setup or production). |
 | 5 | (Optional) Set object_storage_bucket_name (and zone/tags) to create a bucket. |
 | 6 | (Optional) Set object_storage_bucket_policy_statements for per-bucket access control. |
-| 7 | Run `terraform init`, then `terraform plan` and `terraform apply`. Wait for cluster to be ready. |
-| 8 | (Optional, for OIDC WIF) Note the cks_service_account_oidc_issuer_url output. Create a WIF config in Console. |
-| 9 | Download kubeconfig for the new cluster from CoreWeave Console. |
-| 10 | In terraform.tfvars set cks_kubeconfig_path and set create_nodepool = true and/or create_dfs_pvc = true. |
-| 11 | Run `terraform apply` again to create NodePool(s) and/or DFS PVC(s). |
+| 7 | (Optional, for OIDC WIF) Set workload_federation_oidc_configs for each external identity provider. |
+| 8 | Run `terraform init`, then `terraform plan` and `terraform apply`. Wait for cluster to be ready. |
+| 9 | (Optional, for OIDC WIF) Note the cks_service_account_oidc_issuer_url output and use it to build service account principals. |
+| 10 | Download kubeconfig for the new cluster from CoreWeave Console. |
+| 11 | In terraform.tfvars set cks_kubeconfig_path and set create_nodepool = true and/or create_dfs_pvc = true. |
+| 12 | Run `terraform apply` again to create NodePool(s) and/or DFS PVC(s). |
 
 ## Repository structure
 
@@ -309,7 +330,7 @@ All resources are organized as **modules**. The root `main.tf` wires them togeth
 ├── .terraform.lock.hcl       # Committed for reproducible provider versions
 ├── terraform.tfvars.example  # Copy to terraform.tfvars and fill in your values
 ├── providers.tf              # CoreWeave + Kubernetes providers, token variable
-├── main.tf                   # Calls all modules (network, cks, object_storage, nodepool, dfs)
+├── main.tf                   # Calls all modules (network, cks, object_storage, workload_federation, nodepool, dfs)
 ├── variables.tf              # Root variables (passed into modules)
 ├── outputs.tf                # Outputs from each module
 └── modules/
@@ -325,6 +346,11 @@ All resources are organized as **modules**. The root `main.tf` wires them togeth
     │   └── versions.tf
     ├── object_storage/       # Optional AI Object Storage bucket + policies
     │   ├── main.tf           # Bucket, org access policy, bucket policy
+    │   ├── variables.tf
+    │   ├── outputs.tf
+    │   └── versions.tf
+    ├── workload_federation/  # Optional WIF OIDC configs (coreweave_workload_federation_oidc_config)
+    │   ├── main.tf
     │   ├── variables.tf
     │   ├── outputs.tf
     │   └── versions.tf

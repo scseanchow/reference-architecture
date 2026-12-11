@@ -87,12 +87,10 @@ cks_public         = true  # set to false for a private CKS cluster (not accessi
 #  - "admin-access" : named human users get full S3 + API control
 #  - "oidc-wif"     : OIDC-derived workload roles get scoped S3 access + token exchange
 #
-# For OIDC Workload Identity Federation, you also need to:
-#  1. Create a WIF configuration in Console:
-#     Console -> Organization -> IAM -> Workload Federation -> Create OIDC configuration
-#     You'll need your IdP's issuer URL and client ID (audience).
-#  2. For CKS service account tokens: use the cks_service_account_oidc_issuer_url
-#     output as the issuer URL when creating the WIF config.
+# For OIDC Workload Identity Federation, you also need a WIF configuration for
+# each identity provider. Set workload_federation_oidc_configs (see the
+# "Workload Identity Federation" section below). CKS service account tokens
+# don't need one: CoreWeave registers this cluster's issuer automatically.
 #
 # object_storage_org_access_policies = {
 #
@@ -116,7 +114,7 @@ cks_public         = true  # set to false for a private CKS cluster (not accessi
 #         # Allow OIDC token exchange (required for WIF to work)
 #         name       = "allow-oidc-key-creation"
 #         effect     = "Allow"
-#         actions    = ["cwobject:CreateAccessKeyFromOIDC"]
+#         actions    = ["cwobject:CreateAccessKeyOIDC"]
 #         resources  = ["*"]
 #         principals = [
 #           "role/https://idp.example.com:svc-data-ingest",
@@ -174,12 +172,34 @@ cks_public         = true  # set to false for a private CKS cluster (not accessi
 #   }
 # ]
 #
+# =============================================================================
+# Workload Identity Federation - OIDC configurations
+# =============================================================================
+# Registers external identity providers whose tokens can be exchanged for
+# temporary Object Storage credentials. Map key = configuration name.
+# audience defaults to https://coreweave.com/iam and must match the aud claim
+# in your tokens. Requires an API token with the IAM Admin role.
+# Don't add this cluster's cks_service_account_oidc_issuer_url here;
+# CoreWeave registers it automatically.
+#
+# workload_federation_oidc_configs = {
+#   "github-actions" = {
+#     issuer_url  = "https://token.actions.githubusercontent.com"
+#     description = "GitHub Actions workflows"
+#   }
+#   "okta" = {
+#     issuer_url = "https://your-domain.okta.com"
+#     audience   = "api://coreweave"
+#   }
+# }
+#
 # -------------------------------------------------------------------------
 # OIDC WIF client-side setup (after terraform apply):
 # -------------------------------------------------------------------------
 # For CKS workloads using service account tokens:
 #   1. Note the cks_service_account_oidc_issuer_url output
-#   2. Create WIF config in Console using that issuer URL
+#   2. Mount a projected service account token with audience
+#      https://coreweave.com/iam (or install the Pod Identity Webhook)
 #   3. The principal becomes:
 #      role/<cks_sa_oidc_issuer_url>:system:serviceaccount:<namespace>:<sa-name>
 #
